@@ -64,3 +64,33 @@ No actives ninguna variable todavía: QUASAR PR #123 y Multifunción PR #4 sigue
 ## Estado de integración y producción
 
 No está desplegado ni conectado a cuentas de marketplace, PSP, banco o broker. Los handlers Upgrade procesan datos aportados y no consultan feeds externos. El receptor Cerebro está propuesto en QUASAR PR #123; la API Multifunión está propuesta en su PR #4. Este repositorio incorpora el lado emisor/cliente, no una conexión LIVE demostrada. Las tareas sin handler quedan en NEEDS_ADAPTER; no se inventan datos ni se marca éxito por la mera existencia de una especificación. No activar producción hasta superar docs/production-gates.md.
+
+## Servicio vendible (interesados, borradores, seguimiento, cuentas)
+
+Modulo `core/servicio_vendible.py`, conectado a la API autenticada en
+`/api/servicio/*` (misma cabecera `X-Multitareas-Token` que el resto):
+
+- Planes reales unicos: Esencial 149 €/mes, Profesional 299 €/mes,
+  Premium 499 €/mes, IVA no incluido. No habia precios previos en el repo.
+- Entrada de interesados solo con consentimiento; borrador de respuesta/
+  presupuesto por plantilla o con IA gratuita (Gemini/Groq/OpenRouter solo
+  modelos `:free`, claves solo por variables de entorno; sin clave, error
+  honesto). Barrera anti-invencion: rechaza importes distintos al precio
+  real y promesas o testimonios no verificados.
+- Ningun mensaje se envia desde el sistema: un borrador solo puede
+  marcarse enviado tras aprobacion humana, y lo envia una persona a mano.
+  Seguimiento a 2, 5 y 10 dias, que se cancela si el interesado responde.
+- Cobro cerrado por codigo hasta confirmar alta de autonomo, IAE y
+  compatibilidad con la renta (`R3DM_ALTA_AUTONOMO=1`, `R3DM_IAE=1`,
+  `R3DM_RENTA_COMPATIBLE=1`, solo los pone Joan). Este modulo no procesa
+  pagos. Cuentas con Hacienda apartado primero (IVA y reserva de IRPF,
+  orientativa hasta confirmarla la asesora) y solo el neto disponible.
+- Estado honesto desde la base de datos y escala a 3.000 €/mes como
+  estimacion aritmetica (21 clientes Esencial, 11 Profesional o 7
+  Premium), no como promesa. Hoy: 0 clientes, 0 ventas, 0 €.
+
+Rutas: `GET /api/servicio/estado|planes|cuentas|escala-3000|seguimientos`,
+`POST /api/servicio/interesados`, `POST /api/servicio/borradores`,
+`POST /api/servicio/borradores/{id}/aprobar|marcar-enviado`,
+`POST /api/servicio/interesados/{id}/respuesta`,
+`POST /api/servicio/cuentas/ingresos` (403 mientras el cobro este cerrado).

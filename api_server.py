@@ -14,6 +14,7 @@ from urllib.parse import urlsplit, unquote
 from core.app import build_runtime, build_planner
 from core.catalog import TaskCatalog
 from core.task_handlers import build_task_handlers
+from core.servicio_vendible import ServicioVendible, IAError
 from connectors.bridge.dispatcher import BridgeDispatcher
 from connectors.bridge.multifuncion import MultifuncionBridge
 
@@ -32,7 +33,7 @@ def run_worker_loop(runtime, stop_event: threading.Event, interval_seconds: floa
 
 def build_server(host: str = "127.0.0.1", port: int = 8000,
                  database: str | None = None, api_token: str | None = None,
-                 planner=None, multifuncion_bridge=None) -> ThreadingHTTPServer:
+                 planner=None, multifuncion_bridge=None, servicio=None) -> ThreadingHTTPServer:
     token = api_token if api_token is not None else os.getenv("MULTITAREAS_API_TOKEN", "")
     if not isinstance(token, str) or len(token) < 32:
         raise RuntimeError("MULTITAREAS_API_TOKEN must be configured with at least 32 characters")
@@ -102,6 +103,27 @@ def build_server(host: str = "127.0.0.1", port: int = 8000,
                 return
             if not self._authorized():
                 return
+            if path.startswith("/api/servicio/"):
+                svc = self.server.servicio
+                try:
+                    if path == "/api/servicio/estado":
+                        self._send(HTTPStatus.OK, svc.estado()); return
+                    if path == "/api/servicio/planes":
+                        self._send(HTTPStatus.OK, svc.planes()); return
+                    if path == "/api/servicio/cuentas":
+                        self._send(HTTPStatus.OK, svc.resumen_cuentas()); return
+                    if path == "/api/servicio/escala-3000":
+                        self._send(HTTPStatus.OK, svc.escala_3000()); return
+                    if path == "/api/servicio/seguimientos":
+                        self._send(HTTPStatus.OK, {"seguimientos": svc.seguimientos_pendientes()}); return
+                    if path.startswith("/api/servicio/interesados/"):
+                        iid = unquote(path[len("/api/servicio/interesados/"):])
+                        if not iid or "/" in iid:
+                            self._send(HTTPStatus.BAD_REQUEST, {"error": "invalid_interesado_id"}); return
+                        self._send(HTTPStatus.OK, svc.obtener_interesado(iid)); return
+                except LookupError as exc:
+                    self._send(HTTPStatus.NOT_FOUND, {"error": str(exc)[:200]}); return
+                self._send(HTTPStatus.NOT_FOUND, {"error": "not_found"}); return
             if path == "/api/bridges/status":
                 cerebro = BridgeDispatcher(self.server.runtime.store).cerebro
                 multifuncion = self.server.multifuncion_bridge
@@ -139,6 +161,45 @@ def build_server(host: str = "127.0.0.1", port: int = 8000,
             body = self._read_json()
             if body is None:
                 return
+            if path.startswith("/api/servicio/"):
+                svc = self.server.servicio
+                try:
+                    if path == "/api/servicio/interesados":
+                        creado = svc.registrar_interesado(
+                            body.get("nombre"), body.get("contacto"), body.get("necesidad"),
+                            plan_id=body.get("plan_id"), origen=body.get("origen") or "manual",
+                            consentimiento=body.get("consentimiento") is True)
+                        self._send(HTTPStatus.CREATED, creado); return
+                    if path == "/api/servicio/borradores":
+                        creado = svc.crear_borrador(body.get("interesado_id"), body.get("plan_id"),
+                                                    modo=body.get("modo") or "plantilla")
+                        self._send(HTTPStatus.CREATED, creado); return
+                    m = re.fullmatch(r"/api/servicio/borradores/([^/]+)/(aprobar|marcar-enviado)", path)
+                    if m:
+                        bid, accion = unquote(m.group(1)), m.group(2)
+                        if accion == "aprobar":
+                            self._send(HTTPStatus.OK, svc.aprobar_borrador(bid, body.get("aprobado_por")))
+                        else:
+                            self._send(HTTPStatus.OK, svc.marcar_enviado(
+                                bid, body.get("enviado_por"), body.get("canal")))
+                        return
+                    m = re.fullmatch(r"/api/servicio/interesados/([^/]+)/respuesta", path)
+                    if m:
+                        self._send(HTTPStatus.OK, svc.registrar_respuesta(unquote(m.group(1)))); return
+                    if path == "/api/servicio/cuentas/ingresos":
+                        creado = svc.registrar_ingreso_real(
+                            body.get("concepto"), body.get("base_eur"),
+                            confirmado_banco=body.get("confirmado_banco") is True)
+                        self._send(HTTPStatus.CREATED, creado); return
+                except LookupError as exc:
+                    self._send(HTTPStatus.NOT_FOUND, {"error": str(exc)[:200]}); return
+                except PermissionError as exc:
+                    self._send(HTTPStatus.FORBIDDEN, {"error": str(exc)[:300]}); return
+                except IAError as exc:
+                    self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)[:300]}); return
+                except ValueError as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)[:300]}); return
+                self._send(HTTPStatus.NOT_FOUND, {"error": "not_found"}); return
             if path == "/api/tasks":
                 pulpo, vertical, payload = body.get("pulpo"), body.get("vertical"), body.get("payload")
                 if not isinstance(pulpo, str) or pulpo not in {"ALPHA", "BETA", "GAMMA"} or not isinstance(vertical, str) or not vertical.strip() or not isinstance(payload, dict):
@@ -209,5 +270,6 @@ def build_server(host: str = "127.0.0.1", port: int = 8000,
     server.catalog = TaskCatalog()
     server.handlers = build_task_handlers()
     server.multifuncion_bridge = multifuncion_bridge if multifuncion_bridge is not None else MultifuncionBridge()
+    server.servicio = servicio if servicio is not None else ServicioVendible(database)
     server.worker_thread = None
     return server
